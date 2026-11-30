@@ -55,7 +55,7 @@ jobs:
     timeout-minutes: 12
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 2
       matrix:
         attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     env:
@@ -107,6 +107,13 @@ jobs:
           name: hdfs-attempt-${{ matrix.attempt }}
           path: ${{ runner.temp }}/hdfs-diagnostics/
           if-no-files-found: error
+
+      - name: Check for DataNode startup retries
+        run: |
+          if grep -qF 'The DataNode is not running, Retry' "$RUNNER_TEMP/hdfs-diagnostics/setup-hdfs.txt"; then
+            echo '::error::HDFS initialized after a DataNode startup retry'
+            exit 1
+          fi
 
   unittests:
     if: github.event_name != 'workflow_dispatch' || !inputs.hdfs_only
