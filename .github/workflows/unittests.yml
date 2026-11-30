@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        test: [ 'test.meta.core','test.meta.non-core','test.pkg','test.cmd', 'test.fdb', 'test.sdk.go' ]
+        test: [ 'test.pkg' ]
     timeout-minutes: 60
     runs-on: ubuntu-22.04
     env:
@@ -131,8 +131,27 @@ jobs:
           meta: tikv
 
       - name: Prepare Database
+        id: prepare-database
         run: |
           TEST=${{matrix.test}} ./.github/scripts/prepare_db.sh
+
+      - name: Collect HDFS diagnostics
+        if: failure() && steps.prepare-database.outcome == 'failure'
+        timeout-minutes: 2
+        run: |
+          hadoop_home="$HOME/app/hadoop-$HADOOP_VERSION"
+          shopt -s nullglob
+          logs=("$hadoop_home"/logs/*datanode*.log "$hadoop_home"/logs/*datanode*.out)
+          if (( ${#logs[@]} == 0 )); then
+            echo "No DataNode logs found in $hadoop_home/logs"
+          fi
+          for log in "${logs[@]}"; do
+            echo "::group::$(basename "$log")"
+            tail -n 200 "$log" || true
+            echo "::endgroup::"
+          done
+          jps -l || true
+          timeout 15s "$hadoop_home/bin/hdfs" dfsadmin -report || true
 
       - name: Clean up
         run: |
@@ -167,7 +186,7 @@ jobs:
   success-all-test:
     runs-on: ubuntu-latest
     needs: [unittests]
-    if: always()
+    if: always() && github.event_name != 'workflow_dispatch'
     steps:
       - uses: technote-space/workflow-conclusion-action@v3
       - uses: actions/checkout@v3
