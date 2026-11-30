@@ -37,6 +37,10 @@ on:
         description: "Run the build with tmate debugging enabled"
         required: false
         default: false
+      hdfs_only:
+        type: boolean
+        description: "Repeat test.pkg HDFS initialization and retain each attempt's logs"
+        default: false
   schedule:
     - cron: '0 17 * * *'
 concurrency:
@@ -44,7 +48,68 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  hdfs-only:
+    if: github.event_name == 'workflow_dispatch' && inputs.hdfs_only
+    name: test.pkg HDFS (${{ matrix.attempt }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        attempt: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    env:
+      HADOOP_VERSION: "2.10.2"
+    steps:
+      - uses: actions/checkout@v3
+        with:
+          persist-credentials: false
+
+      - name: Restore Hadoop cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ~/.cache/hadoop
+          key: hadoop-${{ env.HADOOP_VERSION }}
+
+      - name: Initialize HDFS
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          log_dir="$RUNNER_TEMP/hdfs-diagnostics"
+          mkdir -p "$log_dir" "$HOME/.ssh"
+          # prepare_db.sh sets this hostname before invoking setup-hdfs.sh.
+          sudo hostname jfstest
+          .github/scripts/setup-hdfs.sh 2>&1 | tee "$log_dir/setup-hdfs.txt"
+
+      - name: Collect HDFS logs
+        if: always()
+        run: |
+          log_dir="$RUNNER_TEMP/hdfs-diagnostics"
+          hadoop_home="$HOME/app/hadoop-$HADOOP_VERSION"
+          mkdir -p "$log_dir"
+          shopt -s nullglob
+          logs=("$hadoop_home"/logs/*datanode* "$hadoop_home"/logs/*namenode*)
+          if (( ${#logs[@]} > 0 )); then
+            cp -- "${logs[@]}" "$log_dir/"
+          fi
+          {
+            hostname
+            getent hosts localhost "$(hostname)" || true
+            jps -l || true
+            ss -ltnp || true
+            timeout 15s "$hadoop_home/bin/hdfs" dfsadmin -report || true
+          } > "$log_dir/runner.txt" 2>&1
+
+      - name: Upload HDFS logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hdfs-attempt-${{ matrix.attempt }}
+          path: ${{ runner.temp }}/hdfs-diagnostics/
+          if-no-files-found: error
+
   unittests:
+    if: github.event_name != 'workflow_dispatch' || !inputs.hdfs_only
     strategy:
       fail-fast: false
       matrix:
